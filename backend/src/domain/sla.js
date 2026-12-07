@@ -1,4 +1,7 @@
 const RUNNING_STATUSES = new Set(['new', 'open']);
+const ALERT_STATUSES = new Set(['new', 'open', 'pending']);
+const SLA_TARGET_MS = Object.freeze({ urgent: 60 * 60 * 1000, high: 4 * 60 * 60 * 1000, medium: 8 * 60 * 60 * 1000, low: 24 * 60 * 60 * 1000 });
+const AT_RISK_RATIO = 0.8;
 
 function timestamp(value) {
   if (value instanceof Date) return value.getTime();
@@ -20,6 +23,14 @@ function getElapsedMs(ticket, now = Date.now()) {
   const currentTime = timestamp(now);
   if (!Number.isFinite(startedAt) || !Number.isFinite(currentTime)) return consumed;
   return consumed + Math.max(0, currentTime - startedAt);
+}
+
+function getSlaAlert(ticket, now = Date.now()) {
+  const targetMs = SLA_TARGET_MS[ticket.priority];
+  if (!targetMs || !ALERT_STATUSES.has(ticket.status)) return null;
+  const elapsedMs = getElapsedMs(ticket, now);
+  if (elapsedMs < targetMs * AT_RISK_RATIO) return null;
+  return { alertType: elapsedMs >= targetMs ? 'breached' : 'at_risk', elapsedMs, targetMs };
 }
 
 function transitionSlaClock(ticket, toStatus, now = Date.now()) {
@@ -44,4 +55,5 @@ function transitionSlaClock(ticket, toStatus, now = Date.now()) {
   return { slaConsumedMs, slaRunningSince };
 }
 
-module.exports = { RUNNING_STATUSES, getElapsedMs, transitionSlaClock };
+module.exports = { RUNNING_STATUSES, ALERT_STATUSES, SLA_TARGET_MS, AT_RISK_RATIO, getElapsedMs, getSlaAlert, transitionSlaClock };
+

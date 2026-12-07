@@ -24,6 +24,7 @@ const ticketSchema = new mongoose.Schema(
     closedAt: { type: Date, default: null },
     slaConsumedMs: { type: Number, default: 0, min: 0 },
     slaRunningSince: { type: Date, default: Date.now },
+    slaAlertAcknowledgedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );
@@ -32,7 +33,9 @@ ticketSchema.index({ status: 1, archived: 1, updatedAt: -1 });
 ticketSchema.index({ priority: 1, archived: 1, createdAt: -1 });
 ticketSchema.index({ assignee: 1, archived: 1, createdAt: -1 });
 ticketSchema.index({ collaborators: 1, archived: 1, createdAt: -1 });
+ticketSchema.index({ archived: 1, status: 1, slaAlertAcknowledgedAt: 1 });
 ticketSchema.index({ subject: 'text', description: 'text' }, { name: 'ticket_subject_description_text' });
 
 module.exports = mongoose.model('Ticket', ticketSchema);
+
 

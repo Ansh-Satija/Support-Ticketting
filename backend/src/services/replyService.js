@@ -58,6 +58,7 @@ async function addReply(user, ticketId, input) {
         Object.assign(ticket, transitionSlaClock(ticket, nextStatus, now));
         ticket.status = nextStatus;
         ticket.closedAt = null;
+        ticket.slaAlertAcknowledgedAt = null;
         events.push({
           ticketId: ticket._id,
           type: 'status_changed',
@@ -93,4 +94,5 @@ async function getTimeline(user, ticketId) {
 }
 
 module.exports = { addReply, getReplies, getTimeline };
+
 

@@ -34,6 +34,58 @@ const changeStatus = handle((req) => ticketService.changeStatus(req.user, req.pa
 const archive = handle((req) => ticketService.setArchived(req.user, req.params.id, true));
 const restore = handle((req) => ticketService.setArchived(req.user, req.params.id, false));
 
-module.exports = { create, list, myTickets, getOne, update, changeStatus, addCollaborator, removeCollaborator, archive, restore };
+
+const bulkReassign = async (req, res, next) => {
+  try {
+    const results = await ticketService.bulkReassign(req.user, (req.body || {}).ticketIds, (req.body || {}).assignee);
+    return res.json(results);
+  } catch (error) {
+    return next(error);
+  }
+};
+const bulkClose = async (req, res, next) => {
+  try {
+    const results = await ticketService.bulkClose(req.user, (req.body || {}).ticketIds);
+    return res.json(results);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+function csvCell(value) {
+  let text = value == null ? '' : String(value);
+  if (/^[\s]*[=+\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+const exportCsv = async (req, res, next) => {
+  try {
+    const tickets = await ticketService.exportTickets(req.user, req.query);
+    const columns = [
+      ['id', (ticket) => ticket._id],
+      ['subject', (ticket) => ticket.subject],
+      ['description', (ticket) => ticket.description],
+      ['requester', (ticket) => ticket.requester],
+      ['priority', (ticket) => ticket.priority],
+      ['category', (ticket) => ticket.category],
+      ['status', (ticket) => ticket.status],
+      ['assignee', (ticket) => ticket.assignee],
+      ['collaborators', (ticket) => (ticket.collaborators || []).join(';')],
+      ['createdAt', (ticket) => ticket.createdAt],
+      ['updatedAt', (ticket) => ticket.updatedAt],
+    ];
+    const rows = [columns.map(([name]) => csvCell(name)).join(',')];
+    for (const ticket of tickets) {
+      rows.push(columns.map(([, getValue]) => csvCell(getValue(ticket))).join(','));
+    }
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', 'attachment; filename="tickets.csv"');
+    return res.send(rows.join('\r\n'));
+  } catch (error) {
+    return next(error);
+  }
+};
+module.exports = { create, list, myTickets, exportCsv, bulkReassign, bulkClose, getOne, update, changeStatus, addCollaborator, removeCollaborator, archive, restore };
+
 
 

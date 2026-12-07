@@ -196,6 +196,7 @@ async function updateTicket(user, id, input) {
   const ticket = await Ticket.findOne(activeTicketQuery(id));
   if (!ticket) throw httpError(404, 'Ticket not found.');
   assertCanAct(user, ticket);
+  const previousAssignee = ticket.assignee ? String(ticket.assignee) : null;
 
   for (const field of editableFields) {
     if (Object.prototype.hasOwnProperty.call(input, field)) {
@@ -232,9 +233,19 @@ async function updateTicket(user, id, input) {
   }
 
   await ticket.save();
+  const nextAssignee = ticket.assignee ? String(ticket.assignee) : null;
+  if (previousAssignee !== nextAssignee) {
+    await TimelineEvent.create({
+      ticketId: ticket._id,
+      type: 'reassigned',
+      actor: user.id,
+      from: previousAssignee,
+      to: nextAssignee,
+      meta: {},
+    });
+  }
   return ticket;
 }
-
 
 
 async function changeStatus(user, id, toStatus) {
@@ -265,6 +276,7 @@ async function changeStatus(user, id, toStatus) {
       Object.assign(ticket, transitionSlaClock(ticket, toStatus, now));
       ticket.status = toStatus;
       ticket.closedAt = toStatus === 'closed' ? now : null;
+      if (toStatus === 'open') ticket.slaAlertAcknowledgedAt = null;
       ticket.updatedAt = now;
       await ticket.save({ session });
 
@@ -297,7 +309,62 @@ async function setArchived(user, id, archived) {
   return ticket;
 }
 
-module.exports = { createTicket, getTicket, updateTicket, listTickets, addCollaborator, removeCollaborator, changeStatus, setArchived };
+
+function validateBulkTicketIds(ticketIds) {
+  if (!Array.isArray(ticketIds) || ticketIds.length === 0) {
+    throw httpError(400, 'ticketIds must be a non-empty array.');
+  }
+}
+
+function bulkFailureReason(error) {
+  if (error.status && error.status < 500) return error.message;
+  return 'The ticket action could not be completed.';
+}
+
+async function bulkReassign(user, ticketIds, assignee) {
+  validateBulkTicketIds(ticketIds);
+  const results = [];
+  for (const ticketId of ticketIds) {
+    try {
+      if (!mongoose.isValidObjectId(assignee)) {
+        throw httpError(400, 'Assignee id must be a valid user id.');
+      }
+      await updateTicket(user, ticketId, { assignee });
+      results.push({ ticketId: String(ticketId), ok: true, reason: null });
+    } catch (error) {
+      results.push({ ticketId: String(ticketId), ok: false, reason: bulkFailureReason(error) });
+    }
+  }
+  return results;
+}
+
+async function bulkClose(user, ticketIds) {
+  validateBulkTicketIds(ticketIds);
+  const results = [];
+  for (const ticketId of ticketIds) {
+    try {
+      await changeStatus(user, ticketId, 'closed');
+      results.push({ ticketId: String(ticketId), ok: true, reason: null });
+    } catch (error) {
+      results.push({ ticketId: String(ticketId), ok: false, reason: bulkFailureReason(error) });
+    }
+  }
+  return results;
+}
+
+async function exportTickets(user, filters = {}) {
+  const firstPage = await listTickets(user, { ...filters, page: 1, limit: 100 });
+  const tickets = [...firstPage.tickets];
+  for (let page = 2; page <= firstPage.pages; page += 1) {
+    const nextPage = await listTickets(user, { ...filters, page, limit: 100 });
+    tickets.push(...nextPage.tickets);
+  }
+  return tickets;
+}
+module.exports = { createTicket, getTicket, updateTicket, listTickets, exportTickets, bulkReassign, bulkClose, addCollaborator, removeCollaborator, changeStatus, setArchived };
+
+
+
 
 
 
