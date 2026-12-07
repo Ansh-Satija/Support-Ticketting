@@ -1,0 +1,24 @@
+const express = require('express');
+const authenticate = require('../middleware/authenticate');
+const ticketController = require('../controllers/ticketController');
+const replyController = require('../controllers/replyController');
+
+const router = express.Router();
+router.use(authenticate);
+router.post('/', ticketController.create);
+router.get('/', ticketController.list);
+router.get('/my', ticketController.myTickets);
+router.post('/:id/collaborators', ticketController.addCollaborator);
+router.delete('/:id/collaborators/:userId', ticketController.removeCollaborator);
+router.post('/:id/replies', replyController.addReply);
+router.get('/:id/replies', replyController.getReplies);
+router.get('/:id/timeline', replyController.getTimeline);
+router.get('/:id', ticketController.getOne);
+router.patch('/:id', ticketController.update);
+router.patch('/:id/status', ticketController.changeStatus);
+router.post('/:id/archive', ticketController.archive);
+router.post('/:id/restore', ticketController.restore);
+
+module.exports = router;
+
+
