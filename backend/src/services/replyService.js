@@ -12,13 +12,16 @@ function httpError(status, message) {
   return error;
 }
 
-async function findAccessibleTicket(user, ticketId, session) {
+async function findAccessibleTicket(user, ticketId, session, includeArchived = false) {
   if (!mongoose.isValidObjectId(ticketId)) throw httpError(404, 'Ticket not found.');
-  let query = Ticket.findOne({ _id: ticketId, archived: false });
+  let query = Ticket.findById(ticketId);
   if (session) query = query.session(session);
   const ticket = await query;
   if (!ticket) throw httpError(404, 'Ticket not found.');
   if (!canActOnTicket(user, ticket)) throw httpError(403, 'You cannot access or update this ticket.');
+  if (ticket.archived && !includeArchived) {
+    throw httpError(409, 'Archived tickets must be restored before they can be changed.');
+  }
   return ticket;
 }
 
@@ -29,6 +32,9 @@ async function addReply(user, ticketId, input) {
   if (input.isInternal !== undefined && typeof input.isInternal !== 'boolean') {
     throw httpError(400, 'isInternal must be a boolean.');
   }
+  if (input.fromCustomer !== undefined && typeof input.fromCustomer !== 'boolean') {
+    throw httpError(400, 'fromCustomer must be a boolean.');
+  }
 
   const session = await mongoose.startSession();
   let replyId;
@@ -36,8 +42,9 @@ async function addReply(user, ticketId, input) {
     await session.withTransaction(async () => {
       const ticket = await findAccessibleTicket(user, ticketId, session);
       const isInternal = input.isInternal === undefined ? false : input.isInternal;
+      const fromCustomer = input.fromCustomer === undefined ? false : input.fromCustomer;
       const [reply] = await Reply.create(
-        [{ ticketId: ticket._id, author: user.id, body: input.body.trim(), isInternal }],
+        [{ ticketId: ticket._id, author: user.id, body: input.body.trim(), isInternal, fromCustomer }],
         { session }
       );
       const now = new Date();
@@ -47,10 +54,10 @@ async function addReply(user, ticketId, input) {
         actor: user.id,
         from: null,
         to: null,
-        meta: { replyId: String(reply._id), isInternal },
+        meta: { replyId: String(reply._id), isInternal, fromCustomer },
       }];
 
-      if (!isInternal && ticket.status === 'pending') {
+      if (fromCustomer && !isInternal && ticket.status === 'pending') {
         const nextStatus = 'open';
         const reason = getTransitionError(ticket.status, nextStatus, { closedAt: ticket.closedAt, now });
         if (reason) throw httpError(409, reason);
@@ -65,7 +72,7 @@ async function addReply(user, ticketId, input) {
           actor: user.id,
           from: fromStatus,
           to: nextStatus,
-          meta: { cause: 'customer_visible_reply' },
+          meta: { cause: 'customer_reply' },
         });
       }
 
@@ -82,17 +89,16 @@ async function addReply(user, ticketId, input) {
 }
 
 async function getReplies(user, ticketId) {
-  await findAccessibleTicket(user, ticketId);
+  await findAccessibleTicket(user, ticketId, null, true);
   return Reply.find({ ticketId }).sort({ createdAt: 1, _id: 1 }).populate('author', 'email role');
 }
 
 async function getTimeline(user, ticketId) {
-  await findAccessibleTicket(user, ticketId);
+  await findAccessibleTicket(user, ticketId, null, true);
   return TimelineEvent.find({ ticketId })
     .sort({ createdAt: 1, _id: 1 })
     .populate('actor', 'email role');
 }
 
 module.exports = { addReply, getReplies, getTimeline };
-
 

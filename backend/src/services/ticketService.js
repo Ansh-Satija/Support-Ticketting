@@ -31,9 +31,25 @@ function assertCanAct(user, ticket) {
   if (!canActOnTicket(user, ticket)) throw httpError(403, 'You cannot access or update this ticket.');
 }
 
-function activeTicketQuery(id) {
+function ticketIdQuery(id) {
   if (!mongoose.isValidObjectId(id)) throw httpError(404, 'Ticket not found.');
-  return { _id: id, archived: false };
+  return { _id: id };
+}
+
+function activeTicketQuery(id) {
+  return { ...ticketIdQuery(id), archived: false };
+}
+
+async function findMutableTicket(user, id, session) {
+  let query = Ticket.findOne(ticketIdQuery(id));
+  if (session) query = query.session(session);
+  const ticket = await query;
+  if (!ticket) throw httpError(404, 'Ticket not found.');
+  assertCanAct(user, ticket);
+  if (ticket.archived) {
+    throw httpError(409, 'Archived tickets must be restored before they can be changed.');
+  }
+  return ticket;
 }
 
 
@@ -48,7 +64,11 @@ function positiveInteger(value, fallback, label, max = Number.MAX_SAFE_INTEGER) 
 }
 
 async function listTickets(user, filters = {}, myOnly = false) {
-  const match = { archived: false };
+  const archived = filters.archived === undefined ? false : filters.archived === 'true' || filters.archived === true;
+  if (filters.archived !== undefined && !['true', 'false', true, false].includes(filters.archived)) {
+    throw httpError(400, 'Archived filter must be true or false.');
+  }
+  const match = { archived };
   const clauses = [];
 
   if (user.role === 'agent' || myOnly) {
@@ -127,8 +147,7 @@ async function listTickets(user, filters = {}, myOnly = false) {
 async function addCollaborator(user, id, collaboratorId) {
   if (user.role !== 'supervisor') throw httpError(403, 'Only supervisors can manage collaborators.');
   if (!mongoose.isValidObjectId(collaboratorId)) throw httpError(400, 'Collaborator id must be a valid user id.');
-  const ticket = await Ticket.findOne(activeTicketQuery(id));
-  if (!ticket) throw httpError(404, 'Ticket not found.');
+  const ticket = await findMutableTicket(user, id);
   if (ticket.assignee && String(ticket.assignee) === String(collaboratorId)) {
     throw httpError(400, 'The assignee cannot also be a collaborator.');
   }
@@ -144,8 +163,7 @@ async function addCollaborator(user, id, collaboratorId) {
 async function removeCollaborator(user, id, collaboratorId) {
   if (user.role !== 'supervisor') throw httpError(403, 'Only supervisors can manage collaborators.');
   if (!mongoose.isValidObjectId(collaboratorId)) throw httpError(400, 'Collaborator id must be a valid user id.');
-  const ticket = await Ticket.findOne(activeTicketQuery(id));
-  if (!ticket) throw httpError(404, 'Ticket not found.');
+  const ticket = await findMutableTicket(user, id);
   const existing = ticket.collaborators.find((idValue) => String(idValue) === String(collaboratorId));
   if (!existing) throw httpError(404, 'Collaborator not found on this ticket.');
   ticket.collaborators.pull(collaboratorId);
@@ -180,7 +198,7 @@ async function createTicket(user, input) {
 }
 
 async function getTicket(user, id) {
-  const ticket = await Ticket.findOne(activeTicketQuery(id));
+  const ticket = await Ticket.findOne(ticketIdQuery(id));
   if (!ticket) throw httpError(404, 'Ticket not found.');
   assertCanAct(user, ticket);
   return ticket;
@@ -192,62 +210,72 @@ async function updateTicket(user, id, input) {
   if (unsupportedFields.length) {
     throw httpError(400, `Unsupported ticket field(s): ${unsupportedFields.join(', ')}.`);
   }
+  if (!mongoose.isValidObjectId(id)) throw httpError(404, 'Ticket not found.');
 
-  const ticket = await Ticket.findOne(activeTicketQuery(id));
-  if (!ticket) throw httpError(404, 'Ticket not found.');
-  assertCanAct(user, ticket);
-  const previousAssignee = ticket.assignee ? String(ticket.assignee) : null;
+  const session = await mongoose.startSession();
+  let updatedTicket;
+  try {
+    await session.withTransaction(async () => {
+      const ticket = await findMutableTicket(user, id, session);
+      const previousAssignee = ticket.assignee ? String(ticket.assignee) : null;
 
-  for (const field of editableFields) {
-    if (Object.prototype.hasOwnProperty.call(input, field)) {
-      if (typeof input[field] !== 'string' || !input[field].trim()) {
-        throw httpError(400, `${field} must be a non-empty string.`);
+      for (const field of editableFields) {
+        if (Object.prototype.hasOwnProperty.call(input, field)) {
+          if (typeof input[field] !== 'string' || !input[field].trim()) {
+            throw httpError(400, `${field} must be a non-empty string.`);
+          }
+          ticket[field] = input[field].trim();
+        }
       }
-      ticket[field] = input[field].trim();
-    }
-  }
-  if (Object.prototype.hasOwnProperty.call(input, 'priority')) {
-    if (!['urgent', 'high', 'medium', 'low'].includes(input.priority)) {
-      throw httpError(400, 'Priority must be urgent, high, medium, or low.');
-    }
-    ticket.priority = input.priority;
-  }
+      if (Object.prototype.hasOwnProperty.call(input, 'priority')) {
+        if (!['urgent', 'high', 'medium', 'low'].includes(input.priority)) {
+          throw httpError(400, 'Priority must be urgent, high, medium, or low.');
+        }
+        ticket.priority = input.priority;
+      }
 
-  if (Object.prototype.hasOwnProperty.call(input, 'assignee')) {
-    validateObjectId(input.assignee, 'Assignee');
-    if (user.role !== 'supervisor' && String(input.assignee || '') !== String(ticket.assignee || '')) {
-      throw httpError(403, 'Agents cannot reassign tickets.');
-    }
-    if (user.role === 'supervisor') await ensureAgents([input.assignee]);
-    ticket.assignee = input.assignee || null;
-  }
-  if (Object.prototype.hasOwnProperty.call(input, 'collaborators')) {
-    if (user.role !== 'supervisor') throw httpError(403, 'Only supervisors can change collaborators.');
-    if (!Array.isArray(input.collaborators)) throw httpError(400, 'Collaborators must be an array of user ids.');
-    input.collaborators.forEach((id) => validateObjectId(id, 'Collaborator'));
-    if (ticket.assignee && input.collaborators.map(String).includes(String(ticket.assignee))) {
-      throw httpError(400, 'The assignee cannot also be a collaborator.');
-    }
-    await ensureAgents(input.collaborators);
-    ticket.collaborators = input.collaborators;
-  }
+      if (Object.prototype.hasOwnProperty.call(input, 'assignee')) {
+        validateObjectId(input.assignee, 'Assignee');
+        if (user.role !== 'supervisor' && String(input.assignee || '') !== String(ticket.assignee || '')) {
+          throw httpError(403, 'Agents cannot reassign tickets.');
+        }
+        if (user.role === 'supervisor') await ensureAgents([input.assignee]);
+        ticket.assignee = input.assignee || null;
+      }
+      if (Object.prototype.hasOwnProperty.call(input, 'collaborators')) {
+        if (user.role !== 'supervisor') throw httpError(403, 'Only supervisors can change collaborators.');
+        if (!Array.isArray(input.collaborators)) throw httpError(400, 'Collaborators must be an array of user ids.');
+        input.collaborators.forEach((collaboratorId) => validateObjectId(collaboratorId, 'Collaborator'));
+        if (ticket.assignee && input.collaborators.map(String).includes(String(ticket.assignee))) {
+          throw httpError(400, 'The assignee cannot also be a collaborator.');
+        }
+        await ensureAgents(input.collaborators);
+        ticket.collaborators = input.collaborators;
+      }
 
-  await ticket.save();
-  const nextAssignee = ticket.assignee ? String(ticket.assignee) : null;
-  if (previousAssignee !== nextAssignee) {
-    await TimelineEvent.create({
-      ticketId: ticket._id,
-      type: 'reassigned',
-      actor: user.id,
-      from: previousAssignee,
-      to: nextAssignee,
-      meta: {},
+      await ticket.save({ session });
+      const nextAssignee = ticket.assignee ? String(ticket.assignee) : null;
+      if (previousAssignee !== nextAssignee) {
+        await TimelineEvent.create(
+          [{
+            ticketId: ticket._id,
+            type: 'reassigned',
+            actor: user.id,
+            from: previousAssignee,
+            to: nextAssignee,
+            meta: {},
+          }],
+          { session }
+        );
+      }
+      updatedTicket = ticket;
     });
+  } finally {
+    await session.endSession();
   }
-  return ticket;
+
+  return updatedTicket;
 }
-
-
 async function changeStatus(user, id, toStatus) {
   if (typeof toStatus !== 'string' || !toStatus.trim()) {
     throw httpError(400, 'A target status is required.');
@@ -258,9 +286,7 @@ async function changeStatus(user, id, toStatus) {
   let updatedTicket;
   try {
     await session.withTransaction(async () => {
-      const ticket = await Ticket.findOne({ _id: id, archived: false }).session(session);
-      if (!ticket) throw httpError(404, 'Ticket not found.');
-      assertCanAct(user, ticket);
+      const ticket = await findMutableTicket(user, id, session);
       if (toStatus === 'closed' && user.role !== 'supervisor') {
         throw httpError(403, 'Only supervisors can close tickets.');
       }
@@ -362,9 +388,4 @@ async function exportTickets(user, filters = {}) {
   return tickets;
 }
 module.exports = { createTicket, getTicket, updateTicket, listTickets, exportTickets, bulkReassign, bulkClose, addCollaborator, removeCollaborator, changeStatus, setArchived };
-
-
-
-
-
 
