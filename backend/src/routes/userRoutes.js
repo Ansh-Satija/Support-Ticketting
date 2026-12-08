@@ -4,7 +4,7 @@ const requireRole = require('../middleware/requireRole');
 const userController = require('../controllers/userController');
 
 const router = express.Router();
+router.get('/agents', authenticate, userController.listAgents);
 router.use(authenticate, requireRole('supervisor'));
-router.get('/agents', userController.listAgents);
 
 module.exports = router;
