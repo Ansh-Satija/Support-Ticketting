@@ -1,14 +1,4 @@
 import './globals.css';
-
-export const metadata = {
-  title: 'Support Ticketing',
-  description: 'Support ticketing application',
-};
-
-export default function RootLayout({ children }) {
-  return (
-    <html lang="en">
-      <body>{children}</body>
-    </html>
-  );
-}
+import Providers from './providers';
+export const metadata = { title: 'Supportdesk — Ticketing', description: 'Shared support ticket queue' };
+export default function RootLayout({ children }) { return <html lang="en"><body><Providers>{children}</Providers></body></html>; }
