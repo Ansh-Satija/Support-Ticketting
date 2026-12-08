@@ -5,7 +5,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import AppHeader from '../../components/AppHeader';
 import { useAuth } from '../../context/AuthContext';
-import { API_BASE, apiRequest } from '../../lib/api';
+import { apiRequest, apiRequestBlob } from '../../lib/api';
 const statuses=['new','open','pending','resolved','closed'];
 const priorities=['urgent','high','medium','low'];
 const shortId=value=>value?String(typeof value==='object'?value._id:value).slice(-7):'Unassigned';
@@ -27,11 +27,8 @@ function QueueContent(){
   async function downloadCsv(){
     setExporting(true);setExportError('');
     try{
-      const response=await fetch(`${API_BASE}/tickets/export.csv${queryString?`?${queryString}`:''}`,{headers:{Authorization:`Bearer ${token}`},cache:'no-store'});
-      if(!response.ok){const payload=await response.json().catch(()=>null);throw new Error(payload?.message||`Request failed (${response.status}).`)}
-      const blob=await response.blob();const url=URL.createObjectURL(blob);const link=document.createElement('a');
-      const filename=response.headers.get('content-disposition')?.match(/filename="?([^";]+)"?/i)?.[1]||'tickets.csv';
-      link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);
+      const blob=await apiRequestBlob(`/tickets/export.csv${queryString?`?${queryString}`:''}`,{token});const url=URL.createObjectURL(blob);const link=document.createElement('a');
+      link.href=url;link.download='tickets.csv';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }catch(error){setExportError(error.message)}finally{setExporting(false)}
   }
   if(!ready||!user)return <div className="loading">Loading workspace…</div>;
