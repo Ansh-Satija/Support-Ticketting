@@ -4,6 +4,8 @@ const User = require('../models/User');
 const { canActOnTicket } = require('../domain/permissions');
 const { evaluateStatusChange } = require('../domain/statusChange');
 const TimelineEvent = require('../models/TimelineEvent');
+const { SLA_TARGET_MS, getElapsedMs, getSlaAlert } = require('../domain/sla');
+const { stateForStatus, buildSlaSegments, sumRunningSegments } = require('../domain/slaHistory');
 
 const editableFields = ['subject', 'description', 'requester', 'priority', 'category'];
 
@@ -211,6 +213,42 @@ async function getTicket(user, id) {
   if (!ticket) throw httpError(404, 'Ticket not found.');
   assertCanAct(user, ticket);
   return ticket;
+}
+
+function formatDuration(ms) {
+  const totalMinutes = Math.floor(Math.max(0, ms) / 60000);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days) return `${days}d${hours ? `${hours}h` : ''}`;
+  if (hours) return `${hours}h${minutes ? `${minutes}m` : ''}`;
+  return `${minutes}m`;
+}
+
+async function getTicketSla(user, id, now = new Date()) {
+  const ticket = await getTicket(user, id);
+  const events = await TimelineEvent.find({ ticketId: ticket._id, type: 'status_changed' })
+    .sort({ createdAt: 1, _id: 1 })
+    .lean();
+  const target = SLA_TARGET_MS[ticket.priority];
+  const elapsed = getElapsedMs(ticket, now);
+  const state = stateForStatus(ticket.status);
+  const segments = buildSlaSegments({ createdAt: ticket.createdAt, events, now });
+  const reconstructedConsumedMs = sumRunningSegments(segments);
+  const value = Number(ticket.slaConsumedMs);
+  const storedConsumedMs = Number.isFinite(value) ? Math.max(0, value) : 0;
+  const alert = getSlaAlert(ticket, now);
+  const verdict = alert ? alert.alertType : 'ok';
+  const statusLabel = `${ticket.status[0].toUpperCase()}${ticket.status.slice(1)}`;
+  let explanation;
+  if (state === 'running') {
+    explanation = `${statusLabel} for ${formatDuration(elapsed)} of a ${formatDuration(target)} target; ${verdict === 'ok' ? 'below the 80% at-risk threshold' : verdict === 'at_risk' ? 'at risk after 80%' : 'target breached'}.`;
+  } else if (state === 'paused') {
+    explanation = `Paused in ${statusLabel} at ${formatDuration(elapsed)} of a ${formatDuration(target)} target; ${verdict === 'ok' ? 'below the 80% at-risk threshold' : verdict === 'at_risk' ? 'at risk after 80%' : 'target breached'}.`;
+  } else {
+    explanation = `Clock stopped in ${statusLabel} at ${formatDuration(elapsed)} of a ${formatDuration(target)} target.`;
+  }
+  return { target, elapsed, state, reconstructedConsumedMs, storedConsumedMs, verdict, explanation };
 }
 
 async function updateTicket(user, id, input) {
@@ -431,5 +469,5 @@ async function exportTickets(user, filters = {}) {
   }
   return tickets;
 }
-module.exports = { createTicket, getTicket, updateTicket, listTickets, exportTickets, bulkReassign, bulkClose, previewBulk, previewStatusChange, addCollaborator, removeCollaborator, changeStatus, setArchived };
+module.exports = { createTicket, getTicket, getTicketSla, updateTicket, listTickets, exportTickets, bulkReassign, bulkClose, previewBulk, previewStatusChange, addCollaborator, removeCollaborator, changeStatus, setArchived };
 

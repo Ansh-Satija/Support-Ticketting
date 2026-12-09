@@ -29,6 +29,13 @@ const myTickets = async (req, res, next) => {
 const addCollaborator = handle((req) => ticketService.addCollaborator(req.user, req.params.id, (req.body || {}).userId));
 const removeCollaborator = handle((req) => ticketService.removeCollaborator(req.user, req.params.id, req.params.userId));
 const getOne = handle((req) => ticketService.getTicket(req.user, req.params.id));
+const getSla = async (req, res, next) => {
+  try {
+    return res.json(await ticketService.getTicketSla(req.user, req.params.id));
+  } catch (error) {
+    return next(error);
+  }
+};
 const update = handle((req) => ticketService.updateTicket(req.user, req.params.id, req.body || {}));
 const changeStatus = handle((req) => ticketService.changeStatus(req.user, req.params.id, (req.body || {}).status));
 const previewStatus = async (req, res, next) => {
@@ -102,7 +109,7 @@ const exportCsv = async (req, res, next) => {
     return next(error);
   }
 };
-module.exports = { create, list, myTickets, exportCsv, bulkReassign, bulkClose, bulkPreview, getOne, update, changeStatus, previewStatus, addCollaborator, removeCollaborator, archive, restore };
+module.exports = { create, list, myTickets, exportCsv, bulkReassign, bulkClose, bulkPreview, getOne, getSla, update, changeStatus, previewStatus, addCollaborator, removeCollaborator, archive, restore };
 
 
 

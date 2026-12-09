@@ -20,6 +20,7 @@ router.post('/:id/replies', replyController.addReply);
 router.post('/:id/alerts/acknowledge', dashboardController.acknowledgeAlert);
 router.get('/:id/replies', replyController.getReplies);
 router.get('/:id/timeline', replyController.getTimeline);
+router.get('/:id/sla', ticketController.getSla);
 router.get('/:id', ticketController.getOne);
 router.patch('/:id', ticketController.update);
 router.post('/:id/status/preview', ticketController.previewStatus);
