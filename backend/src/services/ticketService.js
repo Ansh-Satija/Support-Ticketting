@@ -248,7 +248,16 @@ async function getTicketSla(user, id, now = new Date()) {
   } else {
     explanation = `Clock stopped in ${statusLabel} at ${formatDuration(elapsed)} of a ${formatDuration(target)} target.`;
   }
-  return { target, elapsed, state, reconstructedConsumedMs, storedConsumedMs, verdict, explanation };
+  return {
+    target,
+    elapsed,
+    state,
+    reconstructedConsumedMs,
+    storedConsumedMs,
+    verdict,
+    explanation,
+    segments: segments.map(({ from, to, state: segmentState }) => ({ from, to, state: segmentState })),
+  };
 }
 
 async function updateTicket(user, id, input) {
