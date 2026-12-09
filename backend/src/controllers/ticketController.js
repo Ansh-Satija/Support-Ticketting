@@ -31,6 +31,14 @@ const removeCollaborator = handle((req) => ticketService.removeCollaborator(req.
 const getOne = handle((req) => ticketService.getTicket(req.user, req.params.id));
 const update = handle((req) => ticketService.updateTicket(req.user, req.params.id, req.body || {}));
 const changeStatus = handle((req) => ticketService.changeStatus(req.user, req.params.id, (req.body || {}).status));
+const previewStatus = async (req, res, next) => {
+  try {
+    const result = await ticketService.previewStatusChange(req.user, req.params.id, (req.body || {}).status);
+    return res.json(result);
+  } catch (error) {
+    return next(error);
+  }
+};
 const archive = handle((req) => ticketService.setArchived(req.user, req.params.id, true));
 const restore = handle((req) => ticketService.setArchived(req.user, req.params.id, false));
 
@@ -46,6 +54,15 @@ const bulkReassign = async (req, res, next) => {
 const bulkClose = async (req, res, next) => {
   try {
     const results = await ticketService.bulkClose(req.user, (req.body || {}).ticketIds);
+    return res.json(results);
+  } catch (error) {
+    return next(error);
+  }
+};
+const bulkPreview = async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const results = await ticketService.previewBulk(req.user, body.action, body.ticketIds, body.assignee);
     return res.json(results);
   } catch (error) {
     return next(error);
@@ -85,7 +102,7 @@ const exportCsv = async (req, res, next) => {
     return next(error);
   }
 };
-module.exports = { create, list, myTickets, exportCsv, bulkReassign, bulkClose, getOne, update, changeStatus, addCollaborator, removeCollaborator, archive, restore };
+module.exports = { create, list, myTickets, exportCsv, bulkReassign, bulkClose, bulkPreview, getOne, update, changeStatus, previewStatus, addCollaborator, removeCollaborator, archive, restore };
 
 
 

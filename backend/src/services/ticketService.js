@@ -2,8 +2,7 @@ const mongoose = require('mongoose');
 const Ticket = require('../models/Ticket');
 const User = require('../models/User');
 const { canActOnTicket } = require('../domain/permissions');
-const { getTransitionError } = require('../domain/transitions');
-const { transitionSlaClock } = require('../domain/sla');
+const { evaluateStatusChange } = require('../domain/statusChange');
 const TimelineEvent = require('../models/TimelineEvent');
 
 const editableFields = ['subject', 'description', 'requester', 'priority', 'category'];
@@ -20,11 +19,21 @@ function validateObjectId(value, label) {
   }
 }
 
-async function ensureAgents(ids) {
+async function ensureAgents(ids, session) {
   const uniqueIds = [...new Set(ids.filter(Boolean).map(String))];
   if (!uniqueIds.length) return;
-  const count = await User.countDocuments({ _id: { $in: uniqueIds }, role: 'agent' });
+  let query = User.countDocuments({ _id: { $in: uniqueIds }, role: 'agent' });
+  if (session) query = query.session(session);
+  const count = await query;
   if (count !== uniqueIds.length) throw httpError(400, 'Assignees and collaborators must be agents.');
+}
+
+async function validateAssigneeChange(user, ticket, assignee, session) {
+  validateObjectId(assignee, 'Assignee');
+  if (user.role !== 'supervisor' && String(assignee || '') !== String(ticket.assignee || '')) {
+    throw httpError(403, 'Agents cannot reassign tickets.');
+  }
+  if (user.role === 'supervisor') await ensureAgents([assignee], session);
 }
 
 function assertCanAct(user, ticket) {
@@ -235,11 +244,7 @@ async function updateTicket(user, id, input) {
       }
 
       if (Object.prototype.hasOwnProperty.call(input, 'assignee')) {
-        validateObjectId(input.assignee, 'Assignee');
-        if (user.role !== 'supervisor' && String(input.assignee || '') !== String(ticket.assignee || '')) {
-          throw httpError(403, 'Agents cannot reassign tickets.');
-        }
-        if (user.role === 'supervisor') await ensureAgents([input.assignee]);
+        await validateAssigneeChange(user, ticket, input.assignee, session);
         ticket.assignee = input.assignee || null;
       }
       if (Object.prototype.hasOwnProperty.call(input, 'collaborators')) {
@@ -276,33 +281,45 @@ async function updateTicket(user, id, input) {
 
   return updatedTicket;
 }
-async function changeStatus(user, id, toStatus) {
+function validateStatusInput(toStatus) {
   if (typeof toStatus !== 'string' || !toStatus.trim()) {
     throw httpError(400, 'A target status is required.');
   }
+}
+
+async function loadTicketForStatus(id, session) {
+  let query = Ticket.findOne(ticketIdQuery(id));
+  if (session) query = query.session(session);
+  const ticket = await query;
+  if (!ticket) throw httpError(404, 'Ticket not found.');
+  return ticket;
+}
+
+async function previewStatusChange(user, id, toStatus) {
+  validateStatusInput(toStatus);
+  const ticket = await loadTicketForStatus(id);
+  return evaluateStatusChange({ user, ticket, toStatus, now: new Date() });
+}
+
+async function changeStatus(user, id, toStatus) {
+  validateStatusInput(toStatus);
   if (!mongoose.isValidObjectId(id)) throw httpError(404, 'Ticket not found.');
 
   const session = await mongoose.startSession();
   let updatedTicket;
   try {
     await session.withTransaction(async () => {
-      const ticket = await findMutableTicket(user, id, session);
-      if (toStatus === 'closed' && user.role !== 'supervisor') {
-        throw httpError(403, 'Only supervisors can close tickets.');
-      }
-
       const now = new Date();
-      const reason = getTransitionError(ticket.status, toStatus, {
-        closedAt: ticket.closedAt,
-        now,
-      });
-      if (reason) throw httpError(409, reason);
+      const ticket = await loadTicketForStatus(id, session);
+      const decision = evaluateStatusChange({ user, ticket, toStatus, now });
+      if (!decision.ok) throw httpError(decision.status, decision.reason);
 
       const fromStatus = ticket.status;
-      Object.assign(ticket, transitionSlaClock(ticket, toStatus, now));
+      ticket.slaConsumedMs = decision.clockEffect.slaConsumedMs;
+      ticket.slaRunningSince = decision.clockEffect.slaRunningSince;
+      if (decision.clockEffect.clearAlertAcknowledgement) ticket.slaAlertAcknowledgedAt = null;
       ticket.status = toStatus;
       ticket.closedAt = toStatus === 'closed' ? now : null;
-      if (toStatus === 'open') ticket.slaAlertAcknowledgedAt = null;
       ticket.updatedAt = now;
       await ticket.save({ session });
 
@@ -378,6 +395,33 @@ async function bulkClose(user, ticketIds) {
   return results;
 }
 
+async function previewReassignment(user, ticketId, assignee) {
+  if (!mongoose.isValidObjectId(assignee)) throw httpError(400, 'Assignee id must be a valid user id.');
+  const ticket = await findMutableTicket(user, ticketId);
+  await validateAssigneeChange(user, ticket, assignee);
+  return { ok: true, reason: null };
+}
+
+async function previewBulk(user, action, ticketIds, assignee) {
+  if (!['reassign', 'close'].includes(action)) throw httpError(400, 'Action must be reassign or close.');
+  validateBulkTicketIds(ticketIds);
+  const results = [];
+  for (const ticketId of ticketIds) {
+    try {
+      if (action === 'reassign') {
+        await previewReassignment(user, ticketId, assignee);
+      } else {
+        const result = await previewStatusChange(user, ticketId, 'closed');
+        if (!result.ok) throw httpError(result.status, result.reason);
+      }
+      results.push({ ticketId: String(ticketId), ok: true, reason: null });
+    } catch (error) {
+      results.push({ ticketId: String(ticketId), ok: false, reason: bulkFailureReason(error) });
+    }
+  }
+  return results;
+}
+
 async function exportTickets(user, filters = {}) {
   const firstPage = await listTickets(user, { ...filters, page: 1, limit: 100 });
   const tickets = [...firstPage.tickets];
@@ -387,5 +431,5 @@ async function exportTickets(user, filters = {}) {
   }
   return tickets;
 }
-module.exports = { createTicket, getTicket, updateTicket, listTickets, exportTickets, bulkReassign, bulkClose, addCollaborator, removeCollaborator, changeStatus, setArchived };
+module.exports = { createTicket, getTicket, updateTicket, listTickets, exportTickets, bulkReassign, bulkClose, previewBulk, previewStatusChange, addCollaborator, removeCollaborator, changeStatus, setArchived };
 
