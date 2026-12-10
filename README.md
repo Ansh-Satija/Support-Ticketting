@@ -16,14 +16,30 @@ Requirements: Node.js, npm, and a MongoDB Atlas connection string.
    cd ..
    ```
 
-2. Create local environment files from the examples:
+2. Create local environment files:
+
+   Create `backend/.env` manually with these variable names and your local values:
+
+   ```dotenv
+   PORT=4000
+   CLIENT_ORIGIN=http://localhost:3000
+   JWT_SECRET=replace-with-a-long-random-secret
+   JWT_EXPIRES_IN=1d
+   ATLAS_DB_USERNAME=your-atlas-database-username
+   ATLAS_DB_PASSWORD=your-atlas-database-password
+   ATLAS_DB_URL=your-atlas-connection-string-with-<username>-and-<password>-placeholders
+   SEED_PASSWORD=replace-with-a-strong-demo-password
+   ```
+
+   Use the Atlas driver URI for `ATLAS_DB_URL`, keeping `<username>` and `<password>` as placeholders; the backend fills them from the separate username and password values. Keep `.env` local and private.
+
+   Copy the frontend example:
 
    ```powershell
-   Copy-Item backend\.env.example backend\.env
    Copy-Item frontend\.env.example frontend\.env.local
    ```
 
-   Fill `backend/.env` with your Atlas URL and credentials, a strong `JWT_SECRET`, and a `SEED_PASSWORD`. Keep these local files private. The frontend example points to `http://localhost:4000` by default.
+   The frontend example points to `http://localhost:4000` by default.
 
 3. Seed demo accounts and sample tickets:
 
